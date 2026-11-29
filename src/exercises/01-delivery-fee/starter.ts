@@ -4,8 +4,13 @@
  * Given: the domain types and an in-memory VenueProvider (pretend it's a remote service).
  * You own: validation, pricing logic, error mapping and structure.
  */
-import { Router, ServiceUnavailableError, UnprocessableError } from '../../shared/http.ts';
-import { NotFoundError } from '../../shared/http.ts';
+import {
+  ApiRequest,
+  Router,
+  ServiceUnavailableError,
+  UnprocessableError,
+} from '../../shared/http.ts';
+import { NotFoundError, ok, ValidationError } from '../../shared/http.ts';
 
 type Location = {
   lat: number;
@@ -119,6 +124,52 @@ function calculatePrice(venue: Venue, cartValue: number, userLocation: Location)
   };
 }
 
+interface FieldError {
+  field: string;
+  message: string;
+}
+export function parseQuery(query: ApiRequest['query']): QuoteInput {
+  const errors: FieldError[] = [];
+
+  const venueSlug = query.venue_slug?.trim();
+  if (!venueSlug) errors.push({ field: 'venue_slug', message: 'is required' });
+
+  const cartValue = parseNumber(query.cart_value, 'cart_value', errors, {
+    integer: true,
+    min: 0,
+  });
+  const lat = parseNumber(query.user_lat, 'user_lat', errors, { min: -90, max: 90 });
+  const lon = parseNumber(query.user_lon, 'user_lon', errors, { min: -180, max: 180 });
+
+  if (errors.length > 0) throw new ValidationError('Invalid query parameters', errors);
+  return { venueSlug: venueSlug!, cartValue: cartValue!, user: { lat: lat!, lon: lon! } };
+}
+
+function parseNumber(
+  raw: string | undefined,
+  field: string,
+  errors: FieldError[],
+  rules: { integer?: boolean; min?: number; max?: number },
+): number | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    errors.push({ field, message: 'is required' });
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    errors.push({ field, message: 'must be a number' });
+  } else if (rules.integer && !Number.isInteger(value)) {
+    errors.push({ field, message: 'must be an integer' });
+  } else if (rules.min !== undefined && value < rules.min) {
+    errors.push({ field, message: `must be >= ${rules.min}` });
+  } else if (rules.max !== undefined && value > rules.max) {
+    errors.push({ field, message: `must be <= ${rules.max}` });
+  } else {
+    return value;
+  }
+  return undefined;
+}
+
 export class DeliveryPricingService {
   constructor(private readonly venues: VenueProvider) {}
 
@@ -138,24 +189,15 @@ export class DeliveryPricingService {
 }
 
 export function createApp(venues: VenueProvider = new InMemoryVenueProvider()): Router {
-  void venues;
+  const priceService = new DeliveryPricingService(venues);
+
   return new Router().get('/api/v1/delivery-order-price', async (req) => {
-    // TODO: validate → fetch venue → calculate → respond
-    const { venue_slug, cart_value, user_lat, user_lon } = req.query;
-    if (!venue_slug || !cart_value || !user_lat || !user_lon) {
-      throw new Error('invalid');
-    }
     let price = null;
-    const priceService = new DeliveryPricingService(venues);
     try {
-      price = priceService.calculateDeliveryPrice({
-        slug: venue_slug,
-        cartValue: Number(cart_value),
-        userLocation: {
-          lat: Number(user_lat),
-          lon: Number(user_lon),
-        },
-      });
+      const input = parseQuery(req.query);
+
+      price = await priceService.calculateDeliveryPrice(input);
+      return ok(price);
     } catch (err) {
       if (err instanceof DeliveryNotAvailableError) {
         throw new UnprocessableError('delivery_not_available', err.message, {
@@ -164,10 +206,5 @@ export function createApp(venues: VenueProvider = new InMemoryVenueProvider()): 
       }
       throw err;
     }
-
-    return {
-      status: 200,
-      body: price,
-    };
   });
 }
