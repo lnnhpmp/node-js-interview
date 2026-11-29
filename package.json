@@ -1,0 +1,25 @@
+{
+  "name": "node-js-interview",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Practice kit for live API-design coding interviews (Node.js + TypeScript)",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "test:solutions": "tsx --test \"src/**/solution.test.ts\"",
+    "test:ex": "node scripts/test-exercise.mjs",
+    "serve": "tsx scripts/serve.ts",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "prettier": "^3.4.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

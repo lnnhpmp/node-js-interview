@@ -1,0 +1,10 @@
+---
+description: TypeScript statement style
+alwaysApply: true
+---
+
+Always end statements with semicolons in TypeScript and JavaScript.
+
+- Do not remove existing semicolons.
+- Run Prettier after generating or editing code (`npx prettier --write <file>`), or rely on format-on-save.
+- The repository Prettier config (`.prettierrc`) is the source of truth for style.
