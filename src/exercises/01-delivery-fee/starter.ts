@@ -17,7 +17,7 @@ type Location = {
   lon: number;
 };
 
-class DeliveryNotAvailableError extends Error {
+export class DeliveryNotAvailableError extends Error {
   readonly distance: number;
   constructor(distance: number) {
     super(`Delivery is not available for this distance: ${distance}`);
@@ -85,7 +85,7 @@ const EARTH_RADIUS_M = 6_371_000; // mean Earth radius in meters
 
 const toRad = (deg: number) => (deg * Math.PI) / 180;
 
-function getDistance(loA: Location, loB: Location): number {
+export function getDistance(loA: Location, loB: Location): number {
   const dLat = toRad(loB.lat - loA.lat);
   const dLon = toRad(loB.lon - loA.lon);
   const latA = toRad(loA.lat);
@@ -98,7 +98,7 @@ function getDistance(loA: Location, loB: Location): number {
   return Math.round(EARTH_RADIUS_M * c); // meters
 }
 
-function getDeliveryFee(distance: number, venue: Venue): number {
+export function getDeliveryFee(distance: number, venue: Venue): number {
   const { basePrice, distanceRanges } = venue;
   const matchedDistanceRange = distanceRanges.find((e) => e.min <= distance && distance < e.max);
   if (!matchedDistanceRange) {
@@ -107,7 +107,7 @@ function getDeliveryFee(distance: number, venue: Venue): number {
   return basePrice + matchedDistanceRange.a + Math.round((matchedDistanceRange.b * distance) / 10);
 }
 
-function getSmallOrderSurcharge(venue: Venue, cart_value: number): number {
+export function getSmallOrderSurcharge(venue: Venue, cart_value: number): number {
   return Math.max(venue.orderMinimumNoSurcharge - cart_value, 0);
 }
 
@@ -128,7 +128,7 @@ interface FieldError {
   field: string;
   message: string;
 }
-export function parseQuery(query: ApiRequest['query']): QuoteInput {
+export function parseQuery(query: ApiRequest['query']): DeliveryPriceInput {
   const errors: FieldError[] = [];
 
   const venueSlug = query.venue_slug?.trim();
@@ -142,7 +142,7 @@ export function parseQuery(query: ApiRequest['query']): QuoteInput {
   const lon = parseNumber(query.user_lon, 'user_lon', errors, { min: -180, max: 180 });
 
   if (errors.length > 0) throw new ValidationError('Invalid query parameters', errors);
-  return { venueSlug: venueSlug!, cartValue: cartValue!, user: { lat: lat!, lon: lon! } };
+  return { slug: venueSlug!, cartValue: cartValue!, userLocation: { lat: lat!, lon: lon! } };
 }
 
 function parseNumber(
