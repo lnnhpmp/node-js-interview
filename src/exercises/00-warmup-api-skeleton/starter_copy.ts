@@ -76,6 +76,7 @@ class App {
           });
         }
       }
+      throw new HttpError(404, 'route_not_found', `No route for ${input.method} ${url.pathname}`);
     } catch (err) {
       if (err instanceof HttpError) {
         return { status: err.status, body: { error: { code: err.code, message: err.message } } };
