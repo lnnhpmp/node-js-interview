@@ -6,9 +6,6 @@
  *
  *   export function createApp(): { handle(req: { method: string; url: string; body?: unknown }): Promise<{ status: number; body?: unknown }> }
  */
-
-import { error } from 'console';
-
 export class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -92,6 +89,11 @@ class App {
   }
 }
 
+interface Venue {
+  id: string;
+  name: string;
+}
+
 export function createApp(): {
   handle(req: {
     method: string;
@@ -99,5 +101,24 @@ export function createApp(): {
     body?: unknown;
   }): Promise<{ status: number; body?: unknown }>;
 } {
-  throw new Error('Not implemented');
+  const venues = new Map<string, Venue>();
+  let nextId = 1;
+
+  return new App()
+    .post('/venues', (req) => {
+      const body = req.body as { name?: unknown } | undefined;
+      if (typeof body?.name !== 'string' || body?.name.trim() === '') {
+        throw new ValidationError('name must be non empty');
+      }
+      const venue = { id: String(nextId++), name: body.name.trim() };
+      venues.set(venue.id, venue);
+      return { status: 201, body: venue };
+    })
+    .get('/venues/:id', (req) => {
+      const venue = venues.get(req.params.id!);
+      if (!venue) {
+        throw new NotFoundError(`Venue ${req.params.id} not found`);
+      }
+      return { status: 200, body: venue };
+    });
 }
