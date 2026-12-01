@@ -4,9 +4,15 @@
  * Given: domain types, a repository interface and an in-memory implementation.
  * You own: validation, the state machine, idempotency, optimistic concurrency.
  */
-import { Router, ok, ValidationError } from '../../shared/http.ts';
+import {
+  Router,
+  ok,
+  ValidationError,
+  ApiResponse,
+  UnprocessableError,
+  created,
+} from '../../shared/http.ts';
 import { randomId, systemClock, type Clock, type IdGenerator } from '../../shared/deps.ts';
-import { Order } from './solution.ts';
 
 export type OrderStatus = 'placed' | 'accepted' | 'picked_up' | 'delivered' | 'cancelled';
 
@@ -78,6 +84,42 @@ export interface ErrorField {
   message: string;
 }
 
+export class IdempotencyStore {
+  private readonly store = new Map<
+    string,
+    { fingerprint: string; response: Promise<ApiResponse> }
+  >();
+
+  async execute(
+    key: string,
+    fingerprint: string,
+    action: () => Promise<ApiResponse>,
+  ): Promise<ApiResponse> {
+    const existing = this.store.get(key);
+    // If the key exists, we check if the fingerprint matches. If it does, we return the stored response.
+    if (existing) {
+      if (existing.fingerprint === fingerprint) {
+        const response = await existing.response;
+        return { ...response, headers: { ...response.headers, 'idempotency-retry': 'true' } };
+      }
+      throw new UnprocessableError(
+        'idempotency_key_reused',
+        `Idempotency key ${key} has already been used with a different request fingerprint`,
+      );
+    }
+
+    const response = action();
+    this.store.set(key, { fingerprint, response });
+    try {
+      return await response;
+    } catch (err) {
+      // If the action fails, we remove the entry so that a subsequent request can retry.
+      this.store.delete(key);
+      throw err;
+    }
+  }
+}
+
 const isNonEmptyString = (s: unknown) => typeof s === 'string' && s.trim() !== '';
 const isMinInteger = (i: unknown, minValue: number) =>
   typeof i === 'number' && Number.isInteger(i) && i >= minValue;
@@ -86,10 +128,16 @@ export function parseCreateOrder(body: unknown) {
   const errors: ErrorField[] = [];
   const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   if (!isNonEmptyString(b.venueId)) {
-    errors.push({ field: 'venueId', message: 'venueId must be a non empty string' });
+    errors.push({
+      field: 'venueId',
+      message: 'venueId must be a non empty string',
+    });
   }
   if (!isNonEmptyString(b.customerId)) {
-    errors.push({ field: 'customerId', message: 'customerId must be a non empty string' });
+    errors.push({
+      field: 'customerId',
+      message: 'customerId must be a non empty string',
+    });
   }
 
   if (!Array.isArray(b.items) || b.items.length === 0) {
@@ -97,7 +145,10 @@ export function parseCreateOrder(body: unknown) {
   } else {
     for (const item of b.items) {
       if (!isNonEmptyString(item.itemId)) {
-        errors.push({ field: 'itemId', message: 'itemId must be a non empty string' });
+        errors.push({
+          field: 'itemId',
+          message: 'itemId must be a non empty string',
+        });
       }
       if (!isMinInteger(item.unitPriceCents, 0)) {
         errors.push({
@@ -153,12 +204,19 @@ export class OrderService {
 export function createApp(deps: Deps = {}): Router {
   const { repo = new InMemoryOrderRepository(), clock = systemClock, ids = randomId } = deps;
   const order = new OrderService(repo, clock, ids);
+  const idempotencyStore = new IdempotencyStore();
 
   return new Router()
     .post('/orders', async (req) => {
+      const key = req.headers['idempotency-key']?.trim();
+      if (!key) {
+        throw new ValidationError('Idempotency-Key is required in header');
+      }
       const b = parseCreateOrder(req.body);
-      const newOrder = await order.createOrder(b);
-      return ok(newOrder);
+      return idempotencyStore.execute(key, JSON.stringify(b), async () => {
+        const newOrder = await order.createOrder(b);
+        return created(newOrder);
+      });
     })
     .get('/orders/:id', async (req) => {
       try {
