@@ -11,11 +11,19 @@ import {
   ApiResponse,
   UnprocessableError,
   created,
+  NotFoundError,
 } from '../../shared/http.ts';
 import { randomId, systemClock, type Clock, type IdGenerator } from '../../shared/deps.ts';
 
 export type OrderStatus = 'placed' | 'accepted' | 'picked_up' | 'delivered' | 'cancelled';
-
+const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  placed: ['accepted', 'cancelled'],
+  accepted: ['picked_up', 'cancelled'],
+  picked_up: ['delivered'],
+  delivered: [],
+  cancelled: [],
+};
+const STATUSES = Object.keys(TRANSITIONS) as OrderStatus[];
 export interface OrderItem {
   itemId: string;
   quantity: number;
@@ -123,6 +131,8 @@ export class IdempotencyStore {
 const isNonEmptyString = (s: unknown) => typeof s === 'string' && s.trim() !== '';
 const isMinInteger = (i: unknown, minValue: number) =>
   typeof i === 'number' && Number.isInteger(i) && i >= minValue;
+const canTransition = (from: OrderStatus, to: OrderStatus): boolean =>
+  TRANSITIONS[from].includes(to);
 
 export function parseCreateOrder(body: unknown) {
   const errors: ErrorField[] = [];
@@ -176,6 +186,18 @@ export function parseCreateOrder(body: unknown) {
   };
 }
 
+export function parseTransition(body: unknown): { to: OrderStatus; expectedVersion?: number } {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  if (typeof b.to !== 'string' || !STATUSES.includes(b.to as OrderStatus)) {
+    throw new ValidationError(`to must be one of: ${STATUSES.join(', ')}`);
+  }
+  if (b.expectedVersion !== undefined && !isMinInteger(b.expectedVersion, 1)) {
+    throw new ValidationError('expectedVersion must be a positive integer');
+  }
+
+  return { to: b.to as OrderStatus, expectedVersion: b.expectedVersion as number | undefined };
+}
+
 export class OrderService {
   constructor(
     private readonly repo: OrderRepository,
@@ -184,7 +206,7 @@ export class OrderService {
   ) {}
   async createOrder(input: CreateOrderInput) {
     const now = this.clock.now().toISOString();
-    const newOrder = {
+    const newOrder: Order = {
       id: this.ids(),
       venueId: input.venueId,
       customerId: input.customerId,
@@ -198,6 +220,46 @@ export class OrderService {
     };
     await this.repo.insert(newOrder);
     return newOrder;
+  }
+
+  async getOrder(id: string) {
+    const order = await this.repo.get(id);
+    if (!order) {
+      throw new NotFoundError('order_not_found', `Order with id ${id} not found`);
+    }
+    return order;
+  }
+
+  async transitionOrder(id: string, to: OrderStatus, expectedVersion?: number) {
+    const order = await this.repo.get(id);
+    if (!order) {
+      throw new NotFoundError('order_not_found', `Order with id ${id} not found`);
+    }
+    if (expectedVersion !== undefined && order.version !== expectedVersion) {
+      throw new UnprocessableError(
+        'version_mismatch',
+        `Expected version ${expectedVersion} but found ${order.version}`,
+      );
+    }
+    if (!canTransition(order.status, to)) {
+      throw new UnprocessableError(
+        'invalid_transition',
+        `Cannot transition from ${order.status} to ${to}`,
+      );
+    }
+    const now = this.clock.now().toISOString();
+    const updatedOrder: Order = {
+      ...order,
+      status: to,
+      version: order.version + 1,
+      history: [...order.history, { status: to, at: now }],
+      updatedAt: now,
+    };
+    const success = await this.repo.update(updatedOrder, order.version);
+    if (!success) {
+      throw new UnprocessableError('update_failed', 'Failed to update order');
+    }
+    return updatedOrder;
   }
 }
 
@@ -218,15 +280,9 @@ export function createApp(deps: Deps = {}): Router {
         return created(newOrder);
       });
     })
-    .get('/orders/:id', async (req) => {
-      try {
-        const order = await repo.get(req.params.id!);
-        return ok(order);
-      } catch (err) {
-        throw new Error('order does not exist');
-      }
-    })
-    .post('/orders/:id/transitions', () => {
-      throw new Error('Not implemented');
+    .get('/orders/:id', async (req) => ok(await order.getOrder(req.params.id!)))
+    .post('/orders/:id/transitions', async (req) => {
+      const { to, expectedVersion } = parseTransition(req.body);
+      return ok(await order.transitionOrder(req.params.id!, to, expectedVersion));
     });
 }
