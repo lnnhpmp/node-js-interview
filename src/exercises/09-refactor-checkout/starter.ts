@@ -4,7 +4,7 @@
  * This file is intentionally bad. Don't use it as a reference for anything except
  * "what to say in code review".
  */
-import { Router } from '../../shared/http.ts';
+import { Router, ValidationError } from '../../shared/http.ts';
 
 // --- "services" (module-level singletons, hard to replace in tests) -------------------------
 
@@ -17,6 +17,11 @@ export const CATALOG: Record<string, { name: string; priceCents: number }> = {
 const stock: any = { burger: 10, fries: 5, shake: 0 };
 let orders: any[] = [];
 
+export interface ErrorField {
+  field: string;
+  message: string;
+}
+
 const paymentGateway = {
   async charge(cardToken: string, amount: number) {
     if (cardToken === 'tok_declined') throw new Error('Card declined (gateway code 51)');
@@ -26,10 +31,45 @@ const paymentGateway = {
 
 const emailer = {
   async send(to: string, text: string) {
-    if (to.endsWith('@down.example')) throw new Error('SMTP connection refused to mail-1.internal:25');
+    if (to.endsWith('@down.example'))
+      throw new Error('SMTP connection refused to mail-1.internal:25');
     void text;
   },
 };
+
+const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+
+export interface CheckoutDeps {}
+
+export interface CheckoutCmd {}
+
+export function parseCheckout(body: unknown): CheckoutCmd {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
+  const errors: ErrorField[] = [];
+
+  if (!isNonEmptyString(b.customerId)) {
+    errors.push({ field: 'customerId', message: 'customerId is required' });
+  }
+  if (!isNonEmptyString(b.email) || !/^[^@\s]+@[^@\s]+$/.test(b.email as string)) {
+    errors.push({ field: 'email', message: 'email is invalid' });
+  }
+  if (!isNonEmptyString(b.cardToken)) {
+    errors.push({ field: 'cardToken', message: 'cardToken is required' });
+  }
+
+  if (errors.length) throw new ValidationError('Invalid checkout request', errors);
+
+  return {
+    customerId: b.customerId as string,
+    email: b.email as string,
+    cardToken: b.cardToken as string,
+  };
+}
+
+export class CheckoutService {
+  constructor(private readonly dep: CheckoutDeps) {}
+  async checkout(req: CheckoutCmd) {}
+}
 
 // --- the handler ----------------------------------------------------------------------------
 
